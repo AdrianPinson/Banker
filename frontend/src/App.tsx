@@ -1,11 +1,10 @@
+import {Avatar, Modal} from "./WorkspaceControls";
+import {QueuePanel} from "./QueuePanel";
 import {
-  useCallback,
   useEffect,
-  useRef,
   useState,
   useSyncExternalStore,
   type FormEvent,
-  type ReactNode,
 } from "react";
 import {
   ArrowDownLeft,
@@ -14,7 +13,6 @@ import {
   Check,
   ChevronRight,
   CircleHelp,
-  Clock3,
   History,
   LayoutDashboard,
   Plus,
@@ -23,17 +21,15 @@ import {
   ShieldCheck,
   Users,
   Wallet,
-  X,
 } from "lucide-react";
 import type { StaffSession } from "./auth";
-import { Commands, snapshot } from "./api";
+import { AccountHistory } from "./AccountHistory";
+import { useBranchSnapshot } from "./useBranchSnapshot";
+import { Commands } from "./api";
 import {
   currency,
-  dateTime,
   fullName,
   moneyInput,
-  type Account,
-  type Snapshot,
 } from "./types";
 
 const storage = {
@@ -42,63 +38,6 @@ const storage = {
     window.sessionStorage.setItem(key, value),
   removeItem: (key: string) => window.sessionStorage.removeItem(key),
 };
-function Modal({
-  title,
-  children,
-  onClose,
-}: {
-  title: string;
-  children: ReactNode;
-  onClose: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    const element = ref.current!;
-    element.showModal();
-    const cancel = (event: Event) => {
-      event.preventDefault();
-      close.current();
-    };
-    element.addEventListener("cancel", cancel);
-    return () => {
-      element.removeEventListener("cancel", cancel);
-      element.close();
-    };
-  }, []);
-  return (
-    <dialog ref={ref} aria-labelledby="dialog-title">
-      <header className="dialog-heading">
-        <h2 id="dialog-title">{title}</h2>
-        <button
-          className="icon-button"
-          aria-label="Close dialog"
-          onClick={onClose}
-        >
-          <X size={20} />
-        </button>
-      </header>
-      {children}
-    </dialog>
-  );
-}
-function Avatar({
-  account,
-  small = false,
-}: {
-  account: Account;
-  small?: boolean;
-}) {
-  return (
-    <span className={`avatar ${small ? "small" : ""}`} aria-hidden="true">
-      {account.firstName[0]}
-      {account.lastName[0]}
-    </span>
-  );
-}
-const empty: Snapshot = { accounts: [], queue: [], entries: [], open: false };
-
 export function App({ staff, onSignOut }: { staff: StaffSession; onSignOut: () => void }) {
   const manager = !staff.enabled || staff.manager;
   const [commands] = useState(() => new Commands(storage));
@@ -106,12 +45,7 @@ export function App({ staff, onSignOut }: { staff: StaffSession; onSignOut: () =
     commands.subscribe,
     commands.getSnapshot,
   );
-  const [data, setData] = useState<Snapshot>(empty);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [live, setLive] = useState(false);
-  const [connectionError, setConnectionError] = useState("");
-  const [updated, setUpdated] = useState<Date | null>(null);
+  const {data, loading, refreshing, live, connectionError, updated, refresh} = useBranchSnapshot();
   const [view, setView] = useState<"overview" | "directory" | "activity">(
     "overview",
   );
@@ -139,57 +73,6 @@ export function App({ staff, onSignOut }: { staff: StaffSession; onSignOut: () =
   const [checkAccount, setCheckAccount] = useState("DEMO-1001");
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
-  const request = useRef<AbortController | null>(null);
-  const mounted = useRef(true);
-  const refresh = useCallback(async () => {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    setRefreshing(true);
-    try {
-      const result = await snapshot(controller.signal);
-      if (!controller.signal.aborted && mounted.current) {
-        setData(result);
-        setConnectionError("");
-        setUpdated(new Date());
-      }
-    } catch {
-      if (!controller.signal.aborted && mounted.current)
-        setConnectionError(
-          "Unable to refresh the branch. Actions are paused until the connection is restored.",
-        );
-    } finally {
-      if (!controller.signal.aborted && mounted.current) {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    }
-  }, []);
-  useEffect(() => {
-    mounted.current = true;
-    void refresh();
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refresh();
-    }, 10000);
-    const focus = () => {
-      void refresh();
-    };
-    window.addEventListener("focus", focus);
-    return () => {
-      mounted.current = false;
-      request.current?.abort();
-      clearInterval(interval);
-      window.removeEventListener("focus", focus);
-    };
-  }, [refresh]);
-  useEffect(() => {
-    const stream = new EventSource("/api/events");
-    const changed = () => { setLive(true); void refresh(); };
-    stream.addEventListener("revision", changed);
-    stream.onopen = () => setLive(true);
-    stream.onerror = () => setLive(false);
-    return () => { stream.removeEventListener("revision", changed); stream.close(); };
-  }, [refresh]);
   const waiting = data.queue.filter((t) => t.status === "WAITING");
   const serving = data.queue.filter((t) => t.status === "SERVING");
   const owned = staff.enabled ? serving.filter((t) => t.teller === staff.username) : serving;
@@ -212,12 +95,6 @@ export function App({ staff, onSignOut }: { staff: StaffSession; onSignOut: () =
   const filtered = data.accounts.filter((a) =>
     `${fullName(a)} ${a.id}`.toLowerCase().includes(query.toLowerCase().trim()),
   );
-  const entries = data.entries.filter((e) => {
-    const owner = data.accounts.find((a) => a.id === e.accountId);
-    return `${e.accountId} ${owner ? fullName(owner) : ""} ${e.kind}`
-      .toLowerCase()
-      .includes(query.toLowerCase().trim());
-  });
   const locked =
     command.storageBlocked ||
     loading ||
@@ -262,80 +139,6 @@ export function App({ staff, onSignOut }: { staff: StaffSession; onSignOut: () =
       `${operation === "deposits" ? "Deposit" : "Withdrawal"} of $${normalized} for ${fullName(account)}`,
     );
   };
-  const historyTable = (records = entries) => (
-    <div className="table-scroll">
-      <table>
-        <thead>
-          <tr>
-            <th>Transaction</th>
-            <th>Client</th>
-            <th>Date & time</th>
-            <th className="numeric">Amount</th>
-            <th className="numeric">Balance after</th>
-          </tr>
-        </thead>
-        <tbody>
-          {records.map((e) => {
-            const owner = data.accounts.find((a) => a.id === e.accountId);
-            return (
-              <tr key={e.id}>
-                <td>
-                  <span
-                    className={`transaction-icon ${e.kind === "WITHDRAWAL" ? "out" : ""}`}
-                  >
-                    {e.kind === "WITHDRAWAL" ? (
-                      <ArrowUpRight size={17} />
-                    ) : e.kind === "DEPOSIT" ? (
-                      <ArrowDownLeft size={17} />
-                    ) : (
-                      <Check size={17} />
-                    )}
-                  </span>
-                  <strong>
-                    {e.transferId
-                      ? `Transfer ${e.kind === "DEPOSIT" ? "in" : "out"}`
-                      : e.kind === "CLOSE_ACCOUNT"
-                      ? "Account closed"
-                      : e.kind === "DEPOSIT"
-                        ? "Deposit"
-                        : "Withdrawal"}
-                  </strong>
-                  <small className="row-secondary">
-                    #{e.id} · Ticket {e.ticketId}{e.transferId ? ` · Transfer #${e.transferId} · ${e.counterpartyAccountId}` : ""}
-                  </small>
-                </td>
-                <td>
-                  {owner ? fullName(owner) : e.accountId}
-                  <small className="row-secondary">{e.accountId}</small>
-                </td>
-                <td>{dateTime(e.createdAt)}</td>
-                <td
-                  className={`numeric ${e.kind === "DEPOSIT" ? "positive" : ""}`}
-                >
-                  {e.kind === "CLOSE_ACCOUNT"
-                    ? "—"
-                    : `${e.kind === "DEPOSIT" ? "+" : "−"}${currency(e.amount)}`}
-                </td>
-                <td className="numeric">{currency(e.balanceAfter)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {records.length === 0 && (
-        <div className="table-empty">
-          <History size={26} />
-          <h3>No transactions yet</h3>
-          <p>
-            {query
-              ? "Try a different search."
-              : "Completed deposits, withdrawals, and account closures will appear here."}
-          </p>
-        </div>
-      )}
-    </div>
-  );
-
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main">
@@ -567,128 +370,14 @@ export function App({ staff, onSignOut }: { staff: StaffSession; onSignOut: () =
               </section>
               {view === "overview" && (
                 <section className="desk-grid">
-                  <article className="panel queue-panel">
-                    <header className="panel-header">
-                      <div>
-                        <h2>
-                          Service queue{" "}
-                          <span className="count-chip">
-                            {data.queue.length}
-                          </span>
-                        </h2>
-                        <p>First in. First served.</p>
-                      </div>
-                      <span className="live-label">
-                        <span className="status-dot" />
-                        {connectionError ? "Offline" : "Live"}
-                      </span>
-                    </header>
-                    <div className="queue-label">
-                      <span>CLIENT</span>
-                      <span>STATUS</span>
-                    </div>
-                    {data.queue.length === 0 ? (
-                      <div className="queue-empty">
-                        <span className="empty-art">
-                          <Users size={32} />
-                          <span>
-                            <Check size={12} />
-                          </span>
-                        </span>
-                        <h3>Queue clear.</h3>
-                        <p>Check in a client to get the day moving.</p>
-                        <button
-                          className="text-button"
-                          disabled={workLocked}
-                          onClick={showCheckIn}
-                        >
-                          Check in a client <ArrowRight size={15} />
-                        </button>
-                      </div>
-                    ) : (
-                      <ul className="queue-list">
-                        {data.queue.map((ticket) => {
-                          const owner = data.accounts.find(
-                            (a) => a.id === ticket.accountId,
-                          )!;
-                          return (
-                            <li key={ticket.id}>
-                              <button
-                                className={`queue-person ${active?.id === ticket.id ? "selected" : ""}`}
-                                disabled={ticket.status === "WAITING" || (staff.enabled && ticket.teller !== staff.username)}
-                                onClick={() => {
-                                  setActiveId(ticket.id);
-                                  setAmount("");
-                                  setFormError("");
-                                }}
-                                aria-label={`${fullName(owner)}, ticket ${ticket.id}, ${ticket.status === "SERVING" ? "in service" : "waiting"}`}
-                                aria-pressed={
-                                  ticket.status === "SERVING"
-                                    ? active?.id === ticket.id
-                                    : undefined
-                                }
-                              >
-                                <Avatar account={owner} small />
-                                <span className="person-info">
-                                  <strong>{fullName(owner)}</strong>
-                                  <small>
-                                    Ticket #{ticket.id} ·{" "}
-                                    {ticket.status === "SERVING"
-                                      ? ticket.teller
-                                      : "Waiting for a teller"}
-                                  </small>
-                                </span>
-                                <span
-                                  className={`ticket-status ${ticket.status === "SERVING" ? "serving" : ""}`}
-                                >
-                                  {ticket.status === "SERVING"
-                                    ? "In service"
-                                    : "Waiting"}
-                                </span>
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                    <div className="claim-controls">
-                      <label htmlFor="teller">Teller name</label>
-                      <div>
-                        <input
-                          id="teller"
-                          value={teller}
-                          maxLength={40}
-                          onChange={(e) => setTeller(e.target.value)}
-                          disabled={locked || staff.enabled}
-                        />
-                        <button
-                          className="button primary"
-                          disabled={
-                            workLocked ||
-                            !waiting.length ||
-                            !teller.trim() ||
-                            serving.some(
-                              (t) => t.teller === teller.trim().toLowerCase(),
-                            )
-                          }
-                          onClick={() =>
-                            void run(
-                              "/queue/claim-next",
-                              { teller: teller.trim() },
-                              `Next client assigned to ${teller.trim()}`,
-                            )
-                          }
-                        >
-                          Serve next
-                          <ArrowRight size={16} />
-                        </button>
-                      </div>
-                      <small>
-                        <Clock3 size={13} />
-                        Clients are served in check-in order.
-                      </small>
-                    </div>
-                  </article>
+                  <QueuePanel
+                    data={data} staff={staff} active={active} live={live}
+                    connectionError={connectionError} workLocked={workLocked} locked={locked}
+                    teller={teller} setTeller={setTeller} showCheckIn={showCheckIn}
+                    select={(id) => { setActiveId(id); setAmount(""); setFormError(""); }}
+                    claim={() => void run("/queue/claim-next", { teller: teller.trim() },
+                      `Next client assigned to ${teller.trim()}`)}
+                  />
                   <article className="panel teller-panel">
                     <header className="panel-header">
                       <div>
@@ -952,7 +641,7 @@ export function App({ staff, onSignOut }: { staff: StaffSession; onSignOut: () =
                       <h2>
                         Transaction history{" "}
                         <span className="count-chip">
-                          {data.entries.length}
+                          Rev {data.revision}
                         </span>
                       </h2>
                       <p>Most recent first. All demo accounts.</p>
@@ -960,14 +649,14 @@ export function App({ staff, onSignOut }: { staff: StaffSession; onSignOut: () =
                     <label className="search-field">
                       <Search size={16} />
                       <input
-                        aria-label="Search activity"
+                        aria-label="Search activity" maxLength={100}
                         placeholder="Search client or transaction…"
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                       />
                     </label>
                   </header>
-                  {historyTable()}
+                  <AccountHistory data={data} query={query} refresh={refresh} />
                 </section>
               )}
             </>
@@ -1231,7 +920,7 @@ export function App({ staff, onSignOut }: { staff: StaffSession; onSignOut: () =
             <Avatar account={profile} />
           </div>
           <h3 className="profile-history-title">Account history</h3>
-          {historyTable(data.entries.filter((e) => e.accountId === profile.id))}
+          <AccountHistory data={data} account={profile.id} refresh={refresh} />
         </Modal>
       )}
     </div>

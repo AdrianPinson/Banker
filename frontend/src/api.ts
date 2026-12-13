@@ -1,10 +1,11 @@
-import type { Account, Entry, Snapshot, Ticket } from "./types";
+import type { Snapshot } from "./types";
 
 let session = { username: "", csrfToken: "", enabled: false };
 export function configureSession(value: typeof session) { session = value; }
 function signInRequired() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event("banker:signin"));
 }
+export class StaleRevision extends Error {}
 export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api${path}`, {
     signal: signal
@@ -12,6 +13,7 @@ export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
       : AbortSignal.timeout(8000),
   });
   if (response.status === 401) signInRequired();
+  if (response.status === 409) throw new StaleRevision();
   if (!response.ok)
     throw new Error(
       "The branch could not be refreshed. Check the connection and try again.",
@@ -19,25 +21,7 @@ export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
   return response.json() as Promise<T>;
 }
 export async function snapshot(signal: AbortSignal): Promise<Snapshot> {
-  const [accounts, queue, branch] = await Promise.all([
-    read<Account[]>("/accounts", signal),
-    read<Ticket[]>("/queue", signal),
-    read<{ open: boolean }>("/branch", signal),
-  ]);
-  const histories = await Promise.all(
-    accounts.map((a) =>
-      read<Entry[]>(
-        `/accounts/${encodeURIComponent(a.id)}/transactions`,
-        signal,
-      ),
-    ),
-  );
-  return {
-    accounts,
-    queue,
-    open: branch.open,
-    entries: histories.flat().sort((a, b) => b.id - a.id),
-  };
+  return read<Snapshot>("/snapshot", signal);
 }
 export interface Pending {
   key: string;
