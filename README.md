@@ -184,3 +184,31 @@ Streams reconnect at least every 25 seconds to recheck authentication; the serve
 connections at 64. A visible live/periodic indicator shows connection status. The existing
 10-second polling and focus/manual refresh remain available during reconnects or outages.
 No customer data is sent in the notification payload.
+
+## Engineering case study — teller refresh and contention
+
+The former refresh requested three resources and one history per account. A 100-account
+mock required 103 requests. The snapshot client now sends one request for all three fixture
+sizes (1, 10, 100). This measures request count only, excluding sign-in and the event stream.
+The fixed demo account directory still scales linearly in response bytes. A production
+directory would need server-side lookup and bounded account search. History loads only
+when opening a profile or activity, with revision checks and cursor paging.
+See [read contracts](docs/api.md#revision-bound-dashboard-reads).
+
+Run `npm --prefix frontend test` for request counts and `mvn -Dtest=ContentionBenchmark test`
+for an isolated in-memory H2 experiment. After 30 warmup deposits, each group makes 200
+single-unit deposits into one active ticket and verifies the final balance. This stresses
+one shared record using concurrent clients with the test identity. It excludes HTTP latency.
+
+| Concurrent clients | Deposits/s | p95 ms | Mean branch lock call ms |
+|---:|---:|---:|---:|
+| 1 | 591.4 | 3.096 | 0.132 |
+| 5 | 748.1 | 18.642 | 4.346 |
+| 20 | 1152.2 | 52.321 | 10.764 |
+
+Single Linux OpenJDK 21 run, in ascending order with possible JVM warmup effects.
+Lock duration includes JDBC execution. Keep the global lock for FIFO, retries and branch
+closure until independent-account PostgreSQL measurements justify changing it.
+For local monitoring start with `--spring.jmx.enabled=true` and inspect the
+`banker:type=Workflow` MBean. Counters include lock acquisitions, total lock call nanoseconds,
+receipt hits and transaction errors (including declined operations). They reset on restart.

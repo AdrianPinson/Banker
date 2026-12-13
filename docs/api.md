@@ -68,3 +68,17 @@ key returns 409. Self-transfers, closed/missing recipients, overdrafts and overf
 cookie. `revision` events carry `{revision}` and an event ID. The first event always gives
 the current revision; reconnecting clients reload the current snapshot, so missing intermediate
 events do not lose state. Events are notifications rather than a transaction log.
+
+## Revision-bound dashboard reads
+
+* GET /api/snapshot returns revision, open, accounts and queue inside one serializable read.
+  Account summaries cover the entire fixed demo directory so that queue owners and transfer
+  choices always resolve. Transaction history is excluded.
+* GET /api/ledger?revision=42&limit=25 returns revision, entries (newest first) and nextBefore.
+  Supply nextBefore as the exclusive before cursor. A null cursor ends the list. Optional
+  account and search filters apply before pagination. Search is a literal substring over
+  account, name and transaction type. Limit is 1–100. Use the same filters for each page.
+* On HTTP 409 STALE_REVISION, discard that cursor and refresh the snapshot. A new command
+  advances the global revision even when it affects an unrelated account. This conservative
+  policy favors consistency over retaining the scroll position. Both reads require the
+  existing staff session in normal mode. Older account history routes remain available.
