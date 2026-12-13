@@ -28,7 +28,7 @@ export interface Entry {
 export interface Snapshot {
   accounts: Account[];
   queue: Ticket[];
-  entries: Entry[];
+  revision: number;
   open: boolean;
 }
 export function fullName(a: Account) {

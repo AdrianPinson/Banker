@@ -15,12 +15,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class BankService {
     private final BankRepository repo;
+    private final WorkflowMetrics metrics;
     private final TransactionTemplate transactions;
     private final ObjectMapper json;
     private final Validator validator;
     private final StaffAccess staff;
 
-    public BankService(BankRepository repo, PlatformTransactionManager manager, ObjectMapper json, Validator validator, StaffAccess staff) {
+    public BankService(BankRepository repo, PlatformTransactionManager manager, ObjectMapper json, Validator validator, StaffAccess staff, WorkflowMetrics metrics) {
+        this.metrics = metrics;
         this.repo = repo;
         this.transactions = new TransactionTemplate(manager);
         this.transactions.setTimeout(10);
@@ -145,21 +147,29 @@ public class BankService {
         if (key == null) throw new BankException(400, "MISSING_KEY", "An Idempotency-Key UUID is required.");
         String actor = staff.actor();
         String fingerprint = fingerprint(operation, actor.equals("local-demo") ? payload : List.of(actor, payload));
-        return transactions.execute(status -> {
-            repo.lockWorkflow();
-            var saved = repo.receipt(key.toString());
-            if (saved.isPresent()) {
-                if (!saved.get().fingerprint().equals(fingerprint)) throw new BankException(409, "KEY_REUSED", "Use a new idempotency key for a different command.");
-                try { return json.readValue(saved.get().response(), type); }
-                catch (JsonProcessingException e) { throw new IllegalStateException("Invalid stored command response", e); }
-            }
-            T response = action.get();
-            try { repo.receipt(key.toString(), fingerprint, json.writeValueAsString(response));
-                repo.auditActor(key.toString(), staff.actor());
-                repo.advanceRevision(); }
-            catch (JsonProcessingException e) { throw new IllegalStateException("Cannot persist command response", e); }
-            return response;
-        });
+        try {
+            return transactions.execute(status -> {
+                long start = System.nanoTime();
+                repo.lockWorkflow();
+                metrics.lockAcquired(System.nanoTime() - start);
+                var saved = repo.receipt(key.toString());
+                if (saved.isPresent()) {
+                    if (!saved.get().fingerprint().equals(fingerprint)) throw new BankException(409, "KEY_REUSED", "Use a new idempotency key for a different command.");
+                    metrics.replayed();
+                    try { return json.readValue(saved.get().response(), type); }
+                    catch (JsonProcessingException e) { throw new IllegalStateException("Invalid stored command response", e); }
+                }
+                T response = action.get();
+                try { repo.receipt(key.toString(), fingerprint, json.writeValueAsString(response));
+                    repo.auditActor(key.toString(), staff.actor());
+                    repo.advanceRevision(); }
+                catch (JsonProcessingException e) { throw new IllegalStateException("Cannot persist command response", e); }
+                return response;
+            });
+        } catch (RuntimeException failure) {
+            metrics.failed();
+            throw failure;
+        }
     }
     private String fingerprint(String operation, Object payload) {
         try {

@@ -213,3 +213,17 @@ describe("staff receipt recovery", () => {
     expect(commands.getSnapshot().pending).not.toBeNull();
   });
 });
+
+describe("branch refresh", () => {
+  it.each([1, 10, 100])("reads %i accounts with a single request", async count => {
+    const { snapshot } = await import("./api");
+    const data = { revision: 1, open: true, queue: [], accounts: Array.from({ length: count }, (_, id) => ({ id })) };
+    const fetcher = vi.fn(async () => Response.json(data));
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      expect(await snapshot(new AbortController().signal)).toEqual(data);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenCalledWith("/api/snapshot",expect.anything());
+    } finally { vi.unstubAllGlobals(); }
+  });
+});

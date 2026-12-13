@@ -71,15 +71,35 @@ public class BankRepository {
         return jdbc.queryForObject("SELECT * FROM ledger WHERE id = ?", LEDGER, id);
     }
     public List<LedgerEntry> history(String account) {
-        return jdbc.query("SELECT l.*, t.id AS transfer_id, other.account_id AS counterparty FROM ledger l " +
-                "LEFT JOIN transfers t ON t.debit_ledger_id=l.id OR t.credit_ledger_id=l.id " +
-                "LEFT JOIN ledger other ON other.id=CASE WHEN t.debit_ledger_id=l.id THEN t.credit_ledger_id ELSE t.debit_ledger_id END " +
-                "WHERE l.account_id = ? ORDER BY l.id", (r, n) -> {
-                    LedgerEntry e = LEDGER.mapRow(r, n);
-                    return new LedgerEntry(e.id(), e.accountId(), e.ticketId(), e.kind(), e.amount(), e.balanceAfter(), e.createdAt(),
-                            r.getObject("transfer_id", Long.class), r.getString("counterparty"));
-                }, account);
+        return jdbc.query(LEDGER_SQL + " WHERE l.account_id = ? ORDER BY l.id", LINKED_ENTRY, account);
     }
+
+    private static final String LEDGER_SQL = """
+            SELECT l.*, t.id AS transfer_id, other.account_id AS counterparty FROM ledger l
+            LEFT JOIN transfers t ON t.debit_ledger_id=l.id OR t.credit_ledger_id=l.id
+            LEFT JOIN ledger other ON other.id=CASE WHEN t.debit_ledger_id=l.id THEN t.credit_ledger_id ELSE t.debit_ledger_id END
+            """;
+    private static final RowMapper<LedgerEntry> LINKED_ENTRY = (r, n) -> {
+        LedgerEntry e = LEDGER.mapRow(r, n);
+        return new LedgerEntry(e.id(), e.accountId(), e.ticketId(), e.kind(), e.amount(), e.balanceAfter(), e.createdAt(),
+                r.getObject("transfer_id", Long.class), r.getString("counterparty"));
+    };
+
+    public List<LedgerEntry> ledgerPage(Long before, String account, String search, int take) {
+        StringBuilder sql = new StringBuilder(LEDGER_SQL);
+        List<Object> args = new ArrayList<>();
+        sql.append(" JOIN accounts a ON a.id = l.account_id WHERE 1=1");
+        if (before != null) { sql.append(" AND l.id < ?"); args.add(before); }
+        if (account != null) { sql.append(" AND l.account_id = ?"); args.add(account); }
+        if (!search.isEmpty()) {
+            sql.append(" AND LOWER(CONCAT(l.account_id,' ',a.first_name,' ',a.last_name,' ',l.kind," +
+                    " CASE WHEN t.id IS NULL THEN '' ELSE ' transfer' END)) LIKE LOWER(?) ESCAPE '!'");
+            args.add("%" + search.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%");
+        }
+        args.add(take);
+        return jdbc.query(sql + " ORDER BY l.id DESC LIMIT ?", LINKED_ENTRY, args.toArray());
+    }
+
     public Transfer linkTransfer(LedgerEntry debit, LedgerEntry credit) {
         long id = insert("INSERT INTO transfers (debit_ledger_id, credit_ledger_id) VALUES (?, ?)", debit.id(), credit.id());
         return new Transfer(id, debit, credit);
